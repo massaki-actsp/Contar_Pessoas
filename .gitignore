@@ -1,0 +1,12 @@
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+VisaoComp/
+yolov8*.pt
+dataset/images/
+dataset/labels/
+models/*.pt
+training_runs/
+logs_contagem.csv
+saida_processada.mp4

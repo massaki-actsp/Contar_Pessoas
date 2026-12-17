@@ -1,0 +1,121 @@
+Para pilhas mistas — sacos lado a lado, sobrepostos e em várias camadas — o sistema deve separar duas medidas:
+- Quantidade visível total: todos os sacos detectados na área.
+- Altura da pilha: maior número de camadas verticais em cada agrupamento.
+Exemplo:
+Camada 3:       [saco]
+Camada 2:   [saco][saco]
+Camada 1:   [saco][saco][saco]
+
+Total visível: 6
+Maior altura: 3 camadas
+A regra de segurança deve usar maior altura, não apenas total visível. Se o permitido for uma camada, o alerta surge quando maior altura ≥ 2. Dois sacos lado a lado na camada inferior continuam permitidos.
+Arquitetura recomendada
+Câmera(s) fixa(s)
+       ↓
+Área poligonal do pallet
+       ↓
+Segmentação individual de cada saco
+       ↓
+Agrupamento espacial por proximidade e sobreposição
+       ↓
+Identificação das camadas
+       ↓
+Total visível + sacos por camada + altura máxima
+       ↓
+Estabilização por vários quadros
+       ↓
+Alerta por regra logística
+1. Treinar uma única classe Acucar
+Cada saco deve ser anotado como uma instância separada, independentemente de estar na horizontal, inclinado, sobreposto ou deformado.
+2. Migrar de caixas para segmentação de instâncias
+A segmentação gera um contorno separado para cada saco, funcionando melhor que caixas retangulares quando as embalagens se encostam e se sobrepõem. O formato do YOLO prevê um polígono por objeto, inclusive quando todos pertencem à mesma classe. Documentação de segmentação da Ultralytics, formato do dataset.
+3. Construir um mapa espacial da pilha
+Para cada saco detectado, o sistema calcula:
+- centro e contorno;
+- largura e altura aparentes;
+- interseção horizontal com outros sacos;
+- distância vertical;
+- contato ou sobreposição;
+- camada provável;
+- agrupamento/pilha à qual pertence.
+Assim, sacos próximos no mesmo nível entram na mesma camada; sacos acima de outros incrementam a altura.
+4. Usar rastreamento e estabilização temporal
+O alerta não deve depender de apenas um quadro. A condição deve permanecer, por exemplo, durante 5 a 10 quadros consecutivos. O rastreamento preserva IDs entre quadros e ajuda nas oclusões temporárias. Documentação de tracking da Ultralytics.
+Indicadores recomendados na tela
+- Total visível: 12 sacos
+- Número de pilhas: 2
+- Pilha 1: 7 sacos, 3 camadas
+- Pilha 2: 5 sacos, 2 camadas
+- Altura máxima permitida: 1 camada
+- Estado: ACIMA DO SUPORTADO
+Treinamento necessário
+O dataset deverá conter imagens reais com:
+- uma até a quantidade máxima de camadas;
+- sacos lado a lado e sobrepostos;
+- pilhas desalinhadas;
+- sacos inclinados, deformados e parcialmente escondidos;
+- mãos, operadores, pallets e empilhadeiras;
+- diferentes marcas, lotes e iluminação;
+- área vazia e objetos parecidos como exemplos negativos.
+Cada saco visível precisa de seu próprio polígono. A captura administrativa atual, que marca o quadro inteiro como um único objeto, não é adequada para esse novo modelo.
+Limitação importante
+Uma câmera RGB não consegue contar com segurança um saco completamente escondido. Para controle logístico mais confiável, recomendo:
+- uma câmera frontal elevada e outra lateral; ou
+- câmera RGB com profundidade;
+- integração com balança do pallet, quando possível;
+- comparação com entradas e retiradas registradas no WMS.
+A melhor evolução do projeto é substituir o detector atual por YOLO de segmentação, acrescentar o analisador de camadas/pilhas e manter separadas as regras de quantidade total e altura máxima.
+
+quero que proceda e substitua o detector atual por YOLO de segmentação, acrescente o analisador de camadas/pilhas e mantenha separadas as regras de quantidade total e altura máxima.
+Vou fazer a migração em três partes: adaptar o núcleo para máscaras de segmentação, criar o analisador espacial que calcula pilhas/camadas separadamente da quantidade total e ampliar a configuração administrativa com duas regras independentes. Também preservarei compatibilidade de leitura com o modelo antigo durante a transição, porque o peso atual custom_best.pt é de detecção e não contém máscaras.
+Executou Get-Content detectors\base.py -Raw; Get-Content detectors\yolo_tracker.py -Raw; Get-Content monitoring_config.py -Raw; Get-Content mobile_server.py -Raw; Get-Content main.py -Raw; Get-Content requirements.txt -Raw; rg -n "Detection\(|threshold|monitoring|custom_best|train_model|yolov8n" . -g '!VisaoComp/**' -g '!training_runs/**' -g '!dataset/backups/**'
+O desenho que vou implementar usa duas regras independentes:
+- quantidade_total: limite opcional de unidades visíveis na área;
+- altura_máxima: número máximo permitido de camadas em cada pilha.
+Sacos lado a lado entram na mesma camada; sacos acima, com continuidade espacial, formam novas camadas. O alerta estrutural será baseado na maior altura encontrada, não na soma total.
+A infraestrutura de segmentação e o analisador espacial já foram adicionados. Agora estou migrando as anotações existentes de caixas para polígonos retangulares para que o fluxo de treino continue funcional; essa conversão preserva o que já foi coletado, mas imagens reais com sacos sobrepostos ainda precisarão de contornos individuais mais precisos.
+
+Os 34 testes passaram, incluindo os casos “dois sacos lado a lado = uma camada” e “um saco acima = segunda camada”. Vou treinar agora um peso de segmentação inicial com as amostras existentes e publicá-lo como models/custom_seg_best.pt; ele servirá para validar o fluxo, mas ainda precisará ser refinado com contornos reais de pilhas e oclusões.
+O treinamento real de segmentação está em andamento e já completou as primeiras épocas sem erro de dataset ou de modelo. Como o equipamento está usando CPU, essa etapa leva alguns minutos; o modelo atual de detecção permanece intacto até o novo custom_seg_best.pt ser publicado ao final.
+
+O peso de segmentação foi gerado e publicado. A validação confirmou que ele produz máscaras, mas a base atual tem somente uma imagem de validação e contornos aproximados; portanto este é um modelo funcional de transição, não uma medição confiável para liberar em operação. Agora vou validar a API completa e corrigir qualquer incompatibilidade entre o novo peso, as máscaras e o painel.
+
+A implementação e o novo peso passaram em 35 testes; o arquivo publicado foi confirmado como tarefa segment. Vou fazer a última verificação ponta a ponta iniciando o servidor, confirmando que ele seleciona automaticamente custom_seg_best.pt e que as duas regras aparecem separadas na API.
+
+Implementado:
+- Detector YOLO Segment em [yolo_segmentation.py (line 11)](C:/Users/massa/Documents/Contar_Pessoas/detectors/yolo_segmentation.py:11).
+- Novo peso models/custom_seg_best.pt.
+- Máscara individual desenhada para cada saco.
+- Analisador de agrupamentos em [pile_analyzer.py (line 23)](C:/Users/massa/Documents/Contar_Pessoas/pile_analyzer.py:23).
+- Identificação de:
+  - quantidade total;
+  - número de pilhas;
+  - sacos em cada pilha;
+  - sacos por camada;
+  - altura máxima em camadas.
+- Regras independentes em [monitoring_config.py (line 72)](C:/Users/massa/Documents/Contar_Pessoas/monitoring_config.py:72):
+  - quantidade total;
+  - altura máxima.
+Configuração atual:
+Quantidade total: desativada
+Altura máxima permitida: 1 camada
+Portanto:
+- Vários sacos lado a lado na camada inferior: permitido.
+- Um saco colocado sobre os demais: segunda camada, gera alerta.
+- A quantidade total continua sendo exibida mesmo com seu limite desativado.
+A tela agora mostra:
+Contagem Total
+Pilhas identificadas
+Altura máxima
+Pilha 1: N sacos / N camadas
+O treinamento administrativo também passou a gerar YOLO Segment e publica o resultado em models/custom_seg_best.pt. Foram aprovados 35 testes automatizados.
+
+Limitação do modelo inicial: ele foi treinado com somente 12 imagens e polígonos retangulares convertidos das anotações antigas. A validação de máscara ainda é baixa e baseada em apenas uma imagem. Portanto, a arquitetura está funcional, mas o peso atual ainda não deve ser usado como garantia operacional.
+
+Para atingir precisão logística, será necessário adicionar imagens reais de pilhas e anotar separadamente o contorno de cada saco, especialmente nas sobreposições. Enquanto testa, use o slider de confiança para observar a resposta do modelo, mas não compense falta de treinamento apenas reduzindo excessivamente a confiança.
+
+
+
+
+
+

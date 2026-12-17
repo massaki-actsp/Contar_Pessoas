@@ -1,0 +1,14 @@
+{
+  "quantity_alert_at": {
+    "Acucar": 0
+  },
+  "max_layers_allowed": {
+    "Acucar": 1
+  },
+  "roi": {
+    "x": 0.0,
+    "y": 0.0,
+    "width": 1.0,
+    "height": 1.0
+  }
+}

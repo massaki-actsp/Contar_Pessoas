@@ -1,0 +1,5 @@
+path: C:/Users/massa/Documents/Contar_Pessoas/dataset
+train: images/train
+val: images/val
+names:
+  0: Acucar
