@@ -189,6 +189,7 @@ def run(args: argparse.Namespace) -> int:
     from detectors.yolo_segmentation import YOLOSegmentationTracker
     from monitoring_config import MonitoringConfig
     from pile_analyzer import PileAnalyzer
+    from alert_stabilizer import AlertStabilizer
 
     if not 0.0 < args.conf <= 1.0:
         raise ValueError("--conf deve estar no intervalo (0, 1].")
@@ -229,6 +230,7 @@ def run(args: argparse.Namespace) -> int:
     detector = create_detector()
     monitoring = MonitoringConfig(Path(__file__).resolve().parent / "config" / "monitoring.json")
     pile_analyzer = PileAnalyzer()
+    stabilizer = AlertStabilizer()
     if camera_mode:
         cv2.createTrackbar(
             CAMERA_SELECTOR_NAME,
@@ -272,7 +274,8 @@ def run(args: argparse.Namespace) -> int:
                 detector.confidence = active_confidence
             detections = monitoring.filter_detections(detector.detect(frame), frame.shape)
             pile_analysis = pile_analyzer.analyze(detections)
-            evaluation = monitoring.evaluate(detections, pile_analysis)
+            evaluation = stabilizer.update(monitoring.evaluate(detections, pile_analysis),
+                context=(monitoring.rules_snapshot(), monitoring.roi_snapshot(), active_confidence))
             current_count = len(detections)
             selected_camera = (
                 camera_description(active_camera_option, camera_indices)
@@ -315,6 +318,7 @@ def run(args: argparse.Namespace) -> int:
                         capture = new_capture
                         frame = new_frame
                         ok = True
+                        stabilizer.reset()
                         active_camera_option = requested_option
                         detector = create_detector()
                         camera_status = (
