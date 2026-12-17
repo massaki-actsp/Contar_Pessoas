@@ -211,6 +211,7 @@ const confidenceValue = document.getElementById('confidenceValue');
 let stream = null;
 let timer = null;
 let sending = false;
+let cameraSession = '';
 let confidenceTimer = null;
 
 document.querySelectorAll('[data-tab]').forEach(button => button.addEventListener('click', () => {
@@ -231,6 +232,7 @@ async function startCamera() {
   stopCamera();
   statusBox.textContent = 'Abrindo câmera...';
   try {
+    cameraSession = Array.from(crypto.getRandomValues(new Uint32Array(4))).join('-');
     stream = await navigator.mediaDevices.getUserMedia({
       video: { facingMode: { ideal: facing.value }, width: { ideal: 1920 }, height: { ideal: 1080 } },
       audio: false
@@ -253,7 +255,7 @@ async function sendFrame() {
   context.drawImage(video, 0, 0, canvas.width, canvas.height);
   try {
     const blob = await new Promise(resolve => canvas.toBlob(resolve, 'image/jpeg', 0.78));
-    const response = await fetch('/api/frame', { method: 'POST', headers: { 'Content-Type': 'image/jpeg' }, body: blob });
+    const response = await fetch('/api/frame', { method: 'POST', headers: { 'Content-Type': 'image/jpeg', 'X-Camera-Session': cameraSession }, body: blob });
     const result = await response.json();
     if (!response.ok) throw new Error(result.error || 'Falha no processamento');
     count.textContent = result.count;
@@ -555,12 +557,14 @@ def create_mobile_app(detector: Any, project_root: str | Path | None = None):
     manager = detector if isinstance(detector, DetectorManager) else DetectorManager(detector)
     from monitoring_config import MonitoringConfig
     from pile_analyzer import PileAnalyzer
+    from alert_stabilizer import AlertStabilizer
     from training_admin import TrainingAdmin
 
     root = Path(project_root or Path(__file__).resolve().parent)
     admin = TrainingAdmin(root, manager)
     monitoring = MonitoringConfig(root / "config" / "monitoring.json")
     pile_analyzer = PileAnalyzer()
+    stabilizer = AlertStabilizer()
 
     @app.get("/")
     def index():
@@ -577,7 +581,9 @@ def create_mobile_app(detector: Any, project_root: str | Path | None = None):
 
         detections = monitoring.filter_detections(manager.detect(frame), frame.shape)
         pile_analysis = pile_analyzer.analyze(detections)
-        evaluation = monitoring.evaluate(detections, pile_analysis)
+        evaluation = stabilizer.update(monitoring.evaluate(detections, pile_analysis),
+            source=(request.remote_addr, request.headers.get('X-Camera-Session', '')[:128]),
+            context=(monitoring.rules_snapshot(), monitoring.roi_snapshot(), manager.description, manager.confidence))
         return jsonify(
             count=len(detections),
             detections=[
