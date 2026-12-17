@@ -82,6 +82,10 @@ MOBILE_PAGE = r"""<!doctype html>
     .tabs button.active { background: #2563eb; }
     .hidden { display: none; }
     .admin-grid { display: grid; gap: 12px; }
+    .admin-grid.hidden { display: none; }
+    #validatorForm { display: grid; gap: 10px; }
+    #validatorForm .check-label { display: flex; align-items: center; }
+    #validatorEnabled { width: 22px; min-height: 22px; }
     .card { background: #1e293b; padding: 14px; border-radius: 14px; }
     label { display: grid; gap: 6px; color: #cbd5e1; font-weight: 650; }
     input, textarea { box-sizing: border-box; width: 100%; min-height: 44px; border: 1px solid #475569;
@@ -109,6 +113,7 @@ MOBILE_PAGE = r"""<!doctype html>
     <div class="metric">Pilhas identificadas<strong id="pileCount">0</strong></div>
     <div class="metric">Altura máxima<strong><span id="maxLayers">0</span> camadas</strong></div>
   </div>
+  <p class="hint" id="validationStatus" aria-live="off"></p>
   <div id="limitAlert" class="danger hidden" role="alert"></div>
   <div class="stage"><video id="video" playsinline autoplay muted></video><canvas id="canvas"></canvas></div>
   <div class="slider-row">
@@ -191,6 +196,30 @@ MOBILE_PAGE = r"""<!doctype html>
       <button type="button" id="saveRoi">Salvar área monitorada</button>
     </div>
     <div class="card">
+      <h2>Validação de instâncias (Açúcar)</h2>
+      <p class="hint">Reduz fragmentos e máscaras duplicadas. Valores iniciais: calibre com fotos reais. Desative para comparar com a saída original.</p>
+      <form id="validatorForm">
+        <label class="check-label"><input id="validatorEnabled" type="checkbox" checked> Ativar validador</label>
+        <label>Área mínima da máscara (% do quadro)
+          <input id="min_area_ratio" type="number" min="0" max="100" step="any" required></label>
+        <label>Preenchimento mínimo da caixa da máscara (%)
+          <input id="min_fill_ratio" type="number" min="0" max="100" step="any" required></label>
+        <label>Proporção máxima lado maior / menor
+          <input id="max_aspect_ratio" type="number" min="1" max="100" step="any" required></label>
+        <label>IoU mínimo para duplicata (%)
+          <input id="duplicate_iou" type="number" min="1" max="100" step="any" required></label>
+        <label>Contenção mínima de fragmento (%)
+          <input id="containment_ratio" type="number" min="1" max="100" step="any" required></label>
+        <label>Área máxima do fragmento em relação à máscara maior (%)
+          <input id="max_fragment_ratio" type="number" min="0" max="100" step="any" required></label>
+        <div class="controls">
+          <button type="submit">Salvar validador</button>
+          <button type="button" id="reloadValidator">Recarregar valores</button>
+        </div>
+        <p id="validatorMessage" role="status"></p>
+      </form>
+    </div>
+    <div class="card">
       <h2>Status</h2>
       <div id="adminStatus">Carregando...</div>
     </div>
@@ -218,7 +247,7 @@ document.querySelectorAll('[data-tab]').forEach(button => button.addEventListene
   document.querySelectorAll('[data-tab]').forEach(item => item.classList.toggle('active', item === button));
   document.getElementById('countPanel').classList.toggle('hidden', button.dataset.tab !== 'countPanel');
   document.getElementById('adminPanel').classList.toggle('hidden', button.dataset.tab !== 'adminPanel');
-  if (button.dataset.tab === 'adminPanel') refreshAdminStatus();
+  if (button.dataset.tab === 'adminPanel') { refreshAdminStatus(); loadValidator(); }
 }));
 
 function stopCamera() {
@@ -259,6 +288,9 @@ async function sendFrame() {
     const result = await response.json();
     if (!response.ok) throw new Error(result.error || 'Falha no processamento');
     count.textContent = result.count;
+    const validation = result.instance_validation;
+    document.getElementById('validationStatus').textContent =
+      `Detecções brutas: ${validation.raw_count} | descartadas: ${validation.rejected_count}`;
     pileCount.textContent = result.pile_analysis.pile_count;
     maxLayers.textContent = result.pile_analysis.max_layers;
     const limitAlert = document.getElementById('limitAlert');
@@ -369,6 +401,38 @@ async function refreshAdminStatus() {
     document.getElementById('adminStatus').textContent = error.message;
   }
 }
+
+const validatorFields = ['min_area_ratio', 'min_fill_ratio', 'max_aspect_ratio',
+  'duplicate_iou', 'containment_ratio', 'max_fragment_ratio'];
+function populateValidator(values) {
+  document.getElementById('validatorEnabled').checked = values.enabled;
+  for (const name of validatorFields) {
+    const scale = name === 'max_aspect_ratio' ? 1 : 100;
+    document.getElementById(name).value = Number((values[name] * scale).toFixed(6));
+  }
+}
+async function loadValidator() {
+  try {
+    const data = await responseJson(await fetch('/api/admin/instance-validator'));
+    populateValidator(data.instance_validator);
+    document.getElementById('validatorMessage').textContent = '';
+  } catch (error) { document.getElementById('validatorMessage').textContent = error.message; }
+}
+document.getElementById('reloadValidator').addEventListener('click', loadValidator);
+document.getElementById('validatorForm').addEventListener('submit', async event => {
+  event.preventDefault();
+  const values = {enabled: document.getElementById('validatorEnabled').checked};
+  for (const name of validatorFields) {
+    values[name] = Number(document.getElementById(name).value) / (name === 'max_aspect_ratio' ? 1 : 100);
+  }
+  try {
+    const data = await responseJson(await fetch('/api/admin/instance-validator', {
+      method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(values)
+    }));
+    populateValidator(data.instance_validator);
+    document.getElementById('validatorMessage').textContent = data.message;
+  } catch (error) { document.getElementById('validatorMessage').textContent = error.message; }
+});
 
 document.getElementById('saveRules').addEventListener('click', async () => {
   try {
@@ -556,6 +620,7 @@ def create_mobile_app(detector: Any, project_root: str | Path | None = None):
     app.config["MAX_CONTENT_LENGTH"] = 128 * 1024 * 1024
     manager = detector if isinstance(detector, DetectorManager) else DetectorManager(detector)
     from monitoring_config import MonitoringConfig
+    from instance_validator import validate_instances
     from pile_analyzer import PileAnalyzer
     from alert_stabilizer import AlertStabilizer
     from training_admin import TrainingAdmin
@@ -579,13 +644,17 @@ def create_mobile_app(detector: Any, project_root: str | Path | None = None):
         if frame is None:
             return jsonify(error="Imagem JPEG inválida."), 400
 
-        detections = monitoring.filter_detections(manager.detect(frame), frame.shape)
+        validator_config = monitoring.validator_config()
+        validation = validate_instances(monitoring.filter_detections(manager.detect(frame), frame.shape),
+                                        frame.shape, validator_config)
+        detections = validation.detections
         pile_analysis = pile_analyzer.analyze(detections)
         evaluation = stabilizer.update(monitoring.evaluate(detections, pile_analysis),
             source=(request.remote_addr, request.headers.get('X-Camera-Session', '')[:128]),
-            context=(monitoring.rules_snapshot(), monitoring.roi_snapshot(), manager.description, manager.confidence))
+            context=(monitoring.rules_snapshot(), monitoring.roi_snapshot(), manager.description, manager.confidence, validator_config))
         return jsonify(
             count=len(detections),
+            instance_validation=validation.diagnostics(),
             detections=[
                 {
                     "class_name": item.class_name,
@@ -606,6 +675,7 @@ def create_mobile_app(detector: Any, project_root: str | Path | None = None):
         return jsonify(
             **admin.summary(),
             active_model=manager.description,
+            instance_validator=monitoring.validator_config().snapshot(),
             thresholds=monitoring.snapshot(),
             **monitoring.rules_snapshot(),
             roi=monitoring.roi_snapshot(),
@@ -652,6 +722,21 @@ def create_mobile_app(detector: Any, project_root: str | Path | None = None):
             return jsonify(message="Regras salvas.", **monitoring.rules_snapshot())
         except (ValueError, TypeError) as exc:
             return jsonify(error=str(exc)), 400
+
+    @app.get("/api/admin/instance-validator")
+    def get_instance_validator():
+        return jsonify(instance_validator=monitoring.validator_config().snapshot())
+
+    @app.post("/api/admin/instance-validator")
+    def set_instance_validator():
+        try:
+            values = request.get_json(silent=True)
+            return jsonify(message="Validador salvo.",
+                           instance_validator=monitoring.set_validator(values))
+        except (ValueError, TypeError) as exc:
+            return jsonify(error=str(exc)), 400
+        except OSError:
+            return jsonify(error="Não foi possível salvar a configuração."), 500
 
     @app.post("/api/admin/roi")
     def admin_roi():

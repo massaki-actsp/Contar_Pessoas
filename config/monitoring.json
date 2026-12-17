@@ -10,5 +10,14 @@
     "y": 0.0,
     "width": 1.0,
     "height": 1.0
+  },
+  "instance_validator": {
+    "enabled": true,
+    "min_area_ratio": 0.0005,
+    "min_fill_ratio": 0.5,
+    "max_aspect_ratio": 6.0,
+    "duplicate_iou": 0.65,
+    "containment_ratio": 0.9,
+    "max_fragment_ratio": 0.65
   }
 }
