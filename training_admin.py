@@ -116,7 +116,7 @@ class TrainingAdmin:
                 "".join(
                     str(class_id) + " " + " ".join(
                         f"{coord:.6f}" for point in polygon for coord in point
-                    ) + "\\n"
+                    ) + "\n"
                     for polygon in validated
                 ),
                 encoding="utf-8",
