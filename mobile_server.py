@@ -128,13 +128,19 @@ MOBILE_PAGE = r"""<!doctype html>
   <section id="adminPanel" class="hidden admin-grid">
     <div class="card">
       <h2>Novo treino YOLO de segmentação</h2>
-      <p class="hint">Digite a classe e capture pela webcam ou envie fotos. A captura simples cria um contorno retangular para uma unidade central. Cenas com vários sacos ou sobreposição exigem um polígono separado para cada saco.</p>
+      <p class="hint">Digite a classe e capture pela webcam ou envie fotos. Marque o contorno de cada saco com cliques sobre a imagem. Clique em Finalizar saco para iniciar o próximo. Apenas amostras anotadas podem ser salvas.</p>
       <label>Nova classe
         <input id="trainClass" placeholder="Ex.: capacete, caixa_leite">
       </label>
       <div class="controls">
         <button type="button" id="captureSample">Capturar quadro da webcam</button>
         <button type="button" id="uploadImages">Inserir imagens selecionadas</button>
+      </div>
+      <canvas id="annotationCanvas" style="width:100%;touch-action:none;border:1px solid #64748b;border-radius:8px;cursor:crosshair" width="640" height="360"></canvas>
+      <p class="hint" id="annotationStatus">Selecione uma imagem ou capture um quadro; marque cada saco.</p>
+      <div class="controls">
+        <button type="button" id="finishPolygon">Finalizar saco</button>
+        <button type="button" id="undoAnnotation">Desfazer ponto/saco</button>
       </div>
       <label>Imagens da classe
         <input id="trainingImages" type="file" accept="image/jpeg,image/png" multiple>
@@ -391,27 +397,100 @@ document.getElementById('saveRoi').addEventListener('click', async () => {
   } catch (error) { alert(error.message); }
 });
 
+const annotationCanvas = document.getElementById('annotationCanvas');
+const annotationContext = annotationCanvas.getContext('2d');
+const annotationStatus = document.getElementById('annotationStatus');
+let annotationImage = null;
+let annotationPolygons = [];
+let annotationCurrent = [];
+let annotationSource = null;
+
+function renderAnnotations() {
+  annotationContext.clearRect(0, 0, annotationCanvas.width, annotationCanvas.height);
+  if (annotationImage) annotationContext.drawImage(annotationImage, 0, 0, annotationCanvas.width, annotationCanvas.height);
+  for (const [idx, poly] of [...annotationPolygons, annotationCurrent].entries()) {
+    if (!poly.length) continue;
+    annotationContext.beginPath();
+    annotationContext.moveTo(poly[0][0] * annotationCanvas.width, poly[0][1] * annotationCanvas.height);
+    for (const point of poly.slice(1)) annotationContext.lineTo(point[0] * annotationCanvas.width, point[1] * annotationCanvas.height);
+    if (idx < annotationPolygons.length) annotationContext.closePath();
+    annotationContext.strokeStyle = '#facc15';
+    annotationContext.fillStyle = 'rgba(250,204,21,0.14)';
+    annotationContext.lineWidth = 3;
+    if (idx < annotationPolygons.length) annotationContext.fill();
+    annotationContext.stroke();
+    for (const [x, y] of poly) {
+      annotationContext.beginPath();
+      annotationContext.arc(x * annotationCanvas.width, y * annotationCanvas.height, 4, 0, Math.PI * 2);
+      annotationContext.fillStyle = '#22c55e'; annotationContext.fill();
+    }
+  }
+  annotationStatus.textContent = annotationPolygons.length + ' sacos finalizados; ' + annotationCurrent.length + ' pontos no atual.';
+}
+async function loadAnnotation(blob) {
+  if (!blob) throw new Error('Imagem não disponível.');
+  const bitmap = await createImageBitmap(blob);
+  if (annotationImage && annotationImage.close) annotationImage.close();
+  annotationImage = bitmap;
+  annotationCanvas.width = bitmap.width; annotationCanvas.height = bitmap.height;
+  annotationSource = blob;
+  annotationPolygons = []; annotationCurrent = [];
+  renderAnnotations();
+}
+annotationCanvas.addEventListener('pointerdown', event => {
+  if (!annotationImage) return;
+  const rect = annotationCanvas.getBoundingClientRect();
+  const x = Math.max(0, Math.min(1, (event.clientX - rect.left) / rect.width));
+  const y = Math.max(0, Math.min(1, (event.clientY - rect.top) / rect.height));
+  annotationCurrent.push([x, y]); renderAnnotations();
+});
+document.getElementById('finishPolygon').addEventListener('click', () => {
+  if (annotationCurrent.length < 3) return alert('Marque pelo menos três pontos.');
+  annotationPolygons.push(annotationCurrent);
+  annotationCurrent = []; renderAnnotations();
+});
+document.getElementById('undoAnnotation').addEventListener('click', () => {
+  if (annotationCurrent.length) annotationCurrent.pop();
+  else annotationPolygons.pop();
+  renderAnnotations();
+});
+async function saveAnnotatedSample() {
+  if (annotationCurrent.length) throw new Error('Finalize o polígono em edição.');
+  if (!annotationPolygons.length || !annotationSource) throw new Error('Marque e finalize ao menos um saco.');
+  const name = document.getElementById('trainClass').value;
+  const url = '/api/admin/sample?class_name=' + encodeURIComponent(name);
+  await responseJson(await fetch(url, {
+    method: 'POST',
+    headers: { 'Content-Type': annotationSource.type || 'image/jpeg', 'X-Polygons': JSON.stringify(annotationPolygons) },
+    body: annotationSource
+  }));
+  await refreshAdminStatus();
+}
 document.getElementById('captureSample').addEventListener('click', async () => {
   try {
-    const className = document.getElementById('trainClass').value;
-    const blob = await currentFrameBlob();
-    await responseJson(await fetch('/api/admin/sample?class_name=' + encodeURIComponent(className), {
-      method: 'POST', headers: { 'Content-Type': 'image/jpeg' }, body: blob
-    }));
-    await refreshAdminStatus();
+    if (!annotationImage) {
+      await loadAnnotation(await currentFrameBlob());
+    } else {
+      await saveAnnotatedSample();
+      if (stream) await loadAnnotation(await currentFrameBlob());
+    }
   } catch (error) { alert(error.message); }
 });
-
+document.getElementById('captureSample').textContent = 'Capturar imagem / Salvar anotada';
+document.getElementById('trainingImages').addEventListener('change', async () => {
+  try {
+    const file = document.getElementById('trainingImages').files[0];
+    if (file) await loadAnnotation(file);
+  } catch (error) { alert(error.message); }
+});
 document.getElementById('uploadImages').addEventListener('click', async () => {
   try {
-    const files = document.getElementById('trainingImages').files;
-    const form = new FormData();
-    form.append('class_name', document.getElementById('trainClass').value);
-    for (const file of files) form.append('images', file);
-    await responseJson(await fetch('/api/admin/images', { method: 'POST', body: form }));
-    await refreshAdminStatus();
+    await saveAnnotatedSample();
+    annotationSource = null; annotationImage = null;
+    annotationPolygons = []; annotationCurrent = []; renderAnnotations();
   } catch (error) { alert(error.message); }
 });
+document.getElementById('uploadImages').textContent = 'Salvar imagem anotada';
 
 document.getElementById('startTraining').addEventListener('click', async () => {
   try {
@@ -584,7 +663,11 @@ def create_mobile_app(detector: Any, project_root: str | Path | None = None):
     def admin_sample():
         try:
             class_name = request.args.get("class_name", "")
-            path = admin.save_sample(request.data, class_name)
+            polygons = request.headers.get("X-Polygons", "")
+            if len(polygons) > 120000:
+                raise ValueError("Anotações muito extensas.")
+            import json
+            path = admin.save_sample(request.data, class_name, json.loads(polygons) if polygons else None)
             summary = admin.summary()
             summary["message"] = f"Amostra salva: {path.name}"
             return jsonify(**summary)
@@ -598,9 +681,7 @@ def create_mobile_app(detector: Any, project_root: str | Path | None = None):
             files = request.files.getlist("images")
             if not files:
                 raise ValueError("Selecione ao menos uma imagem.")
-            saved = [
-                str(admin.save_sample(item.read(), class_name).name) for item in files
-            ]
+            raise ValueError("Use o editor para desenhar os polígonos de cada saco antes de salvar.")
             return jsonify(message=f"{len(saved)} imagens adicionadas.", files=saved)
         except (ValueError, RuntimeError) as exc:
             return jsonify(error=str(exc)), 400

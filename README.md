@@ -230,6 +230,21 @@ Para encerrar o servidor, retorne ao PowerShell e pressione `Ctrl+C`.
 | `--porta` | Porta do servidor móvel; padrão `5000` |
 | `--salvar-saida [ARQUIVO]` | Salva o vídeo processado |
 
+### Anotação administrativa de instâncias
+
+Na aba **Administração / Treinamento**, selecione uma foto (ou capture um
+quadro da câmera) para abrir o editor de segmentação. Clique ao longo do
+contorno do primeiro saco, use **Finalizar saco** e repita para cada saco
+visível. Use **Desfazer ponto/saco** se necessário; depois salve a imagem
+anotada. Cada polígono gera uma linha no rótulo YOLO Segment. A imagem
+sem polígonos não é aceita na API de coleta. Imagens existentes com
+rótulos retangulares aproximados **não são corrigidas automaticamente**
+e precisam ser revisadas antes de um treinamento destinado à operação.
+
+A entrada de várias imagens é feita uma por vez para permitir
+anotações individuais. A captura da webcam também deve ser revisada
+antes de ser salva. O editor não infere contornos por conta própria.
+
 ## 4. Treinar produtos para controle de estoque
 
 O perfil de estoque inicia com duas classes de exemplo:
