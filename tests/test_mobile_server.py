@@ -88,9 +88,10 @@ class MobileServerTests(unittest.TestCase):
             saved = client.post(
                 "/api/admin/threshold", json={"class_name": "person", "limit": 2}
             )
-            response = client.post(
-                "/api/frame", data=jpeg.tobytes(), content_type="image/jpeg"
-            )
+            for _ in range(5):
+                response = client.post(
+                    "/api/frame", data=jpeg.tobytes(), content_type="image/jpeg"
+                )
 
         self.assertEqual(saved.status_code, 200)
         payload = response.get_json()
