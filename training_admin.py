@@ -69,11 +69,39 @@ class TrainingAdmin:
         )
         return classes.index(normalized), normalized
 
-    def save_sample(self, image_bytes: bytes, class_name: str) -> Path:
+    @staticmethod
+    def _validate_polygons(polygons: Any) -> list[list[tuple[float, float]]]:
+        """Valida polígonos normalizados, um por saco visível."""
+        if not isinstance(polygons, list) or not polygons:
+            raise ValueError("Desenhe pelo menos um polígono para cada saco visível.")
+        if len(polygons) > 200:
+            raise ValueError("Limite de 200 instâncias por imagem.")
+        validated = []
+        for polygon in polygons:
+            if not isinstance(polygon, list) or not 3 <= len(polygon) <= 1000:
+                raise ValueError("Cada saco precisa de um polígono com 3 a 1000 pontos.")
+            points = []
+            for point in polygon:
+                if not isinstance(point, (list, tuple)) or len(point) != 2:
+                    raise ValueError("Ponto de polígono inválido.")
+                x, y = map(float, point)
+                if not (np.isfinite(x) and np.isfinite(y) and 0 <= x <= 1 and 0 <= y <= 1):
+                    raise ValueError("Coordenadas devem ser finitas e estar entre 0 e 1.")
+                points.append((x, y))
+            contour = np.array(points, dtype=np.float32)
+            if cv2.contourArea(contour) < 0.00005:
+                raise ValueError("Polígono degenerado ou pequeno demais.")
+            validated.append(points)
+        return validated
+
+    def save_sample(
+        self, image_bytes: bytes, class_name: str, polygons: Any = None
+    ) -> Path:
         encoded = np.frombuffer(image_bytes, dtype=np.uint8)
         frame = cv2.imdecode(encoded, cv2.IMREAD_COLOR)
         if frame is None:
             raise ValueError("Imagem inválida.")
+        validated = self._validate_polygons(polygons)
         with self.lock:
             class_id, normalized = self._prepare_class(class_name)
             existing = list((self.dataset / "images").rglob(f"{normalized}_*.jpg"))
@@ -84,11 +112,13 @@ class TrainingAdmin:
             label_path = self.dataset / "labels" / split / f"{stem}.txt"
             if not cv2.imwrite(str(image_path), frame):
                 raise RuntimeError("Não foi possível salvar a imagem.")
-            # Fluxo simplificado: um polígono retangular cobre a unidade central.
-            # Para várias unidades/oclusões, cada saco precisa de seu próprio contorno.
             label_path.write_text(
-                f"{class_id} 0.001000 0.001000 0.999000 0.001000 "
-                "0.999000 0.999000 0.001000 0.999000\n",
+                "".join(
+                    str(class_id) + " " + " ".join(
+                        f"{coord:.6f}" for point in polygon for coord in point
+                    ) + "\\n"
+                    for polygon in validated
+                ),
                 encoding="utf-8",
             )
         return image_path
