@@ -61,7 +61,22 @@ class YOLOSegmentationTests(unittest.TestCase):
 
         self.assertEqual(len(detections), 2)
         self.assertEqual(len(detections[0].mask), 4)
-        self.assertEqual(model.arguments["conf"], 0.35)
+        self.assertEqual(model.arguments["conf"], 0.05)
+
+    def test_visible_threshold_preserves_candidates_for_fragment_validation(self) -> None:
+        model = _SegmentModel()
+        tracker = YOLOSegmentationTracker("fake-seg.pt", [0], 0.70, model=model)
+
+        tracker.detect(np.zeros((100, 100, 3), dtype=np.uint8))
+
+        self.assertEqual(tracker.confidence, 0.70)
+        self.assertEqual(model.arguments["conf"], 0.05)
+
+    def test_rejects_invalid_candidate_threshold(self) -> None:
+        with self.assertRaisesRegex(ValueError, "candidate_confidence"):
+            YOLOSegmentationTracker(
+                "fake-seg.pt", [0], 0.35, candidate_confidence=0, model=_SegmentModel()
+            )
 
 
 if __name__ == "__main__":

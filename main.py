@@ -85,6 +85,7 @@ def draw_overlay(
     roi=None,
     pile_analysis=None,
     confidence: float | None = None,
+    validation=None,
 ) -> None:
     import cv2
     import numpy as np
@@ -154,6 +155,9 @@ def draw_overlay(
             (100, 230, 255),
             2,
         )
+    if validation is not None:
+        cv2.putText(frame, f"Validador: {validation['raw_count']} brutas / {validation['rejected_count']} descartadas",
+                    (15, 196), cv2.FONT_HERSHEY_SIMPLEX, 0.58, (100, 230, 255), 2)
     if status_message:
         cv2.putText(
             frame,
@@ -188,7 +192,9 @@ def run(args: argparse.Namespace) -> int:
     from detectors.opencv_tracker import OpenCVTracker
     from detectors.yolo_segmentation import YOLOSegmentationTracker
     from monitoring_config import MonitoringConfig
+    from instance_validator import validate_instances
     from pile_analyzer import PileAnalyzer
+    from alert_stabilizer import AlertStabilizer
 
     if not 0.0 < args.conf <= 1.0:
         raise ValueError("--conf deve estar no intervalo (0, 1].")
@@ -229,6 +235,7 @@ def run(args: argparse.Namespace) -> int:
     detector = create_detector()
     monitoring = MonitoringConfig(Path(__file__).resolve().parent / "config" / "monitoring.json")
     pile_analyzer = PileAnalyzer()
+    stabilizer = AlertStabilizer()
     if camera_mode:
         cv2.createTrackbar(
             CAMERA_SELECTOR_NAME,
@@ -270,9 +277,17 @@ def run(args: argparse.Namespace) -> int:
                     cv2.setTrackbarPos(CONFIDENCE_SELECTOR_NAME, WINDOW_NAME, confidence_percent)
                 active_confidence = confidence_percent / 100.0
                 detector.confidence = active_confidence
-            detections = monitoring.filter_detections(detector.detect(frame), frame.shape)
+            validator_config = monitoring.validator_config()
+            validation = validate_instances(
+                monitoring.filter_detections(detector.detect(frame), frame.shape),
+                frame.shape,
+                validator_config,
+                min_confidence=active_confidence,
+            )
+            detections = validation.detections
             pile_analysis = pile_analyzer.analyze(detections)
-            evaluation = monitoring.evaluate(detections, pile_analysis)
+            evaluation = stabilizer.update(monitoring.evaluate(detections, pile_analysis),
+                context=(monitoring.rules_snapshot(), monitoring.roi_snapshot(), active_confidence, validator_config))
             current_count = len(detections)
             selected_camera = (
                 camera_description(active_camera_option, camera_indices)
@@ -288,6 +303,7 @@ def run(args: argparse.Namespace) -> int:
                 monitoring.roi_snapshot(),
                 pile_analysis,
                 active_confidence,
+                validation.diagnostics(),
             )
             if writer is not None:
                 writer_frame = frame
@@ -315,6 +331,7 @@ def run(args: argparse.Namespace) -> int:
                         capture = new_capture
                         frame = new_frame
                         ok = True
+                        stabilizer.reset()
                         active_camera_option = requested_option
                         detector = create_detector()
                         camera_status = (

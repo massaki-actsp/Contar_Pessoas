@@ -199,6 +199,11 @@ Valores menores recuperam objetos mais difíceis, mas tendem a aumentar falsos
 positivos; valores maiores exigem evidência visual mais forte e podem deixar de
 contar embalagens parcialmente ocultas.
 
+O detector conserva internamente candidatos a partir de 5% apenas para que o
+validador compare a máscara completa com possíveis fragmentos. Esses candidatos
+não são contabilizados nem exibidos se o resultado validado ficar abaixo da
+confiança escolhida no slider.
+
 Na janela local, use a barra **Confianca minima (%)** no topo da janela. O valor
 ativo também é escrito sobre o vídeo. O controle se aplica ao modo YOLO; o modo
 OpenCV por movimento não produz uma confiança de classificação equivalente.
@@ -229,6 +234,21 @@ Para encerrar o servidor, retorne ao PowerShell e pressione `Ctrl+C`.
 | `--servidor-mobile` | Inicia a página HTTPS para câmera do smartphone na rede local |
 | `--porta` | Porta do servidor móvel; padrão `5000` |
 | `--salvar-saida [ARQUIVO]` | Salva o vídeo processado |
+
+### Anotação administrativa de instâncias
+
+Na aba **Administração / Treinamento**, selecione uma foto (ou capture um
+quadro da câmera) para abrir o editor de segmentação. Clique ao longo do
+contorno do primeiro saco, use **Finalizar saco** e repita para cada saco
+visível. Use **Desfazer ponto/saco** se necessário; depois salve a imagem
+anotada. Cada polígono gera uma linha no rótulo YOLO Segment. A imagem
+sem polígonos não é aceita na API de coleta. Imagens existentes com
+rótulos retangulares aproximados **não são corrigidas automaticamente**
+e precisam ser revisadas antes de um treinamento destinado à operação.
+
+A entrada de várias imagens é feita uma por vez para permitir
+anotações individuais. A captura da webcam também deve ser revisada
+antes de ser salva. O editor não infere contornos por conta própria.
 
 ## 4. Treinar produtos para controle de estoque
 
@@ -506,3 +526,87 @@ python -m unittest discover -s tests -v
 ```
 
 Se a câmera não abrir, tente `--video 1` ou feche outros aplicativos que estejam usando a webcam.
+
+## Validador de instâncias de açúcar (sobresegmentação)
+
+O módulo `instance_validator.py` atua **após a inferência e o recorte lógico por
+ROI, antes de contar, analisar pilhas/camadas, desenhar máscaras e confirmar
+alertas**. É compartilhado pelo desktop e pelo servidor mobile. O validador
+não altera pesos do YOLO, não funde máscaras apenas porque estão próximas e
+não suaviza artificialmente a contagem. Detecções de outras classes ou sem
+máscara (como classificadores H5) passam intactas. O alvo é `Acucar`/`Açúcar`,
+ignorando acentos e caixa.
+
+### Configuração
+
+Na interface mobile, abra **Administração / Treinamento → Validação de
+instâncias (Açúcar)**. Os valores são carregados ao abrir a aba, gravados em
+`config/monitoring.json` e aplicados ao próximo quadro. A tela de contagem
+mostra quantas detecções (dentro da ROI) foram recebidas e descartadas.
+Para o desktop, altere a mesma configuração e reinicie a aplicação. Não execute
+dois processos escrevendo o mesmo arquivo de configuração ao mesmo tempo.
+
+| Parâmetro JSON | Padrão | Ação |
+|---|---:|---|
+| `enabled` | true | Ativar/desativar toda a validação |
+| `min_area_ratio` | 0.0005 (0,05%) | Área rasterizada mínima relativa ao quadro |
+| `min_fill_ratio` | 0.50 (50%) | Área da máscara dividida pela sua caixa envolvente |
+| `max_aspect_ratio` | 6.0 | Limite lado maior / lado menor da caixa da máscara |
+| `duplicate_iou` | 0.65 (65%) | Interseção / união de máscaras para suprimir duplicatas; fica a de maior confiança |
+| `containment_ratio` | 0.90 (90%) | Fração da máscara menor contida na maior |
+| `max_fragment_ratio` | 0.65 (65%) | Área máxima da menor em relação à maior para a regra de contenção; fica a maior |
+
+A interface usa porcentagens; o JSON usa frações (exceto proporção de lados).
+`GET /api/admin/instance-validator` fornece a configuração e
+`POST /api/admin/instance-validator` salva um objeto de configuração completo
+(campos omitidos retornam aos padrões). Valores inválidos são rejeitados.
+A resposta de `POST /api/frame` inclui `instance_validation`: contagem bruta
+dentro da ROI, aceita, descartada e motivos (`invalid_mask`, `small_area`,
+`low_fill`, `aspect_ratio`, `contained_fragment`, `duplicate_iou`).
+A alteração dos parâmetros reinicia o contexto do estabilizador, mantendo a
+confirmação de 5 quadros e a limpeza de 10 quadros. As rotas administrativas
+seguem a interface local existente, sem autenticação: não exponha o servidor
+à internet ou a redes não confiáveis.
+
+### Teste e calibração
+
+Para testar com seu modelo (preserve o arquivo local
+`models/custom_seg_best.pt` ao atualizar o código):
+
+```powershell
+python main.py --modelo models/custom_seg_best.pt --classes 0 --conf 0.35
+python main.py --servidor-mobile --modelo models/custom_seg_best.pt --classes 0 --conf 0.35
+python -m unittest discover -s tests -v
+```
+
+1. Mostre um pacote inteiro, depois dois pacotes reais próximos e empilhados.
+2. Compare com o validador ligado e desligado, observando a contagem bruta,
+   a contagem aceita e os motivos no JSON de `/api/frame`.
+3. Se um pacote real estiver sendo rejeitado por preenchimento, reduza
+   gradualmente `min_fill_ratio`. Se uma duplicata persistir, inspecione a
+   sobreposição antes de reduzir `duplicate_iou`. Aumentar a área mínima pode
+   excluir pacotes distantes; não ajuste apenas a confiança.
+4. Repita com diferentes iluminações, distâncias, ângulos e oclusões. Anote um
+   polígono por saco inteiro visível e valide com imagens independentes.
+
+**Regressão de 17/12/2026:** 55 testes unitários/de integração passaram em
+Python 3.12 (Linux), NumPy 2.3.5, OpenCV headless 4.14.0 e Flask 3.1.3.
+Incluem uma aproximação manual dos contornos vistos na captura (39% e 62%),
+duplicatas por IoU, fragmentos contidos, dois pacotes vizinhos/encostados,
+caixas sobrepostas com máscaras distintas, oclusão parcial, persistência,
+API mobile, execução desktop simulada e confirmação temporal. A reprodução
+geométrica do anexo resulta em 2 detecções brutas e 1 aceita; não é uma nova
+inferência sobre a fotografia. A máscara irregular de maior confiança é
+rejeitada por preenchimento, mantendo a mais compacta de menor confiança.
+Isso corrige a contagem simulada, mas não reconstrói o contorno inteiro do saco.
+
+**Limitações:** os limiares são heurísticos iniciais, não medição calibrada.
+Dois fragmentos compactos e sem sobreposição podem continuar sendo contados
+duas vezes; uma máscara real muito ocluída, inclinada ou irregular pode ser
+rejeitada. Pacotes realmente sobrepostos quase integralmente também podem ser
+confundidos com duplicatas. O peso YOLO personalizado não está versionado e
+não foi possível testar inferência real, câmera física, navegador de celular
+ou precisão em um conjunto de fotos reais. O classificador H5 não substitui
+segmentação multi-instância. Para produção, valide com fotos e vídeos reais,
+anotações individuais e pesos treinados. Os testes automatizados não
+substituem a calibração nem certificam os alertas logísticos.

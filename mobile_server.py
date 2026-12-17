@@ -82,6 +82,10 @@ MOBILE_PAGE = r"""<!doctype html>
     .tabs button.active { background: #2563eb; }
     .hidden { display: none; }
     .admin-grid { display: grid; gap: 12px; }
+    .admin-grid.hidden { display: none; }
+    #validatorForm { display: grid; gap: 10px; }
+    #validatorForm .check-label { display: flex; align-items: center; }
+    #validatorEnabled { width: 22px; min-height: 22px; }
     .card { background: #1e293b; padding: 14px; border-radius: 14px; }
     label { display: grid; gap: 6px; color: #cbd5e1; font-weight: 650; }
     input, textarea { box-sizing: border-box; width: 100%; min-height: 44px; border: 1px solid #475569;
@@ -109,6 +113,7 @@ MOBILE_PAGE = r"""<!doctype html>
     <div class="metric">Pilhas identificadas<strong id="pileCount">0</strong></div>
     <div class="metric">Altura máxima<strong><span id="maxLayers">0</span> camadas</strong></div>
   </div>
+  <p class="hint" id="validationStatus" aria-live="off"></p>
   <div id="limitAlert" class="danger hidden" role="alert"></div>
   <div class="stage"><video id="video" playsinline autoplay muted></video><canvas id="canvas"></canvas></div>
   <div class="slider-row">
@@ -128,13 +133,19 @@ MOBILE_PAGE = r"""<!doctype html>
   <section id="adminPanel" class="hidden admin-grid">
     <div class="card">
       <h2>Novo treino YOLO de segmentação</h2>
-      <p class="hint">Digite a classe e capture pela webcam ou envie fotos. A captura simples cria um contorno retangular para uma unidade central. Cenas com vários sacos ou sobreposição exigem um polígono separado para cada saco.</p>
+      <p class="hint">Digite a classe e capture pela webcam ou envie fotos. Marque o contorno de cada saco com cliques sobre a imagem. Clique em Finalizar saco para iniciar o próximo. Apenas amostras anotadas podem ser salvas.</p>
       <label>Nova classe
         <input id="trainClass" placeholder="Ex.: capacete, caixa_leite">
       </label>
       <div class="controls">
         <button type="button" id="captureSample">Capturar quadro da webcam</button>
         <button type="button" id="uploadImages">Inserir imagens selecionadas</button>
+      </div>
+      <canvas id="annotationCanvas" style="width:100%;touch-action:none;border:1px solid #64748b;border-radius:8px;cursor:crosshair" width="640" height="360"></canvas>
+      <p class="hint" id="annotationStatus">Selecione uma imagem ou capture um quadro; marque cada saco.</p>
+      <div class="controls">
+        <button type="button" id="finishPolygon">Finalizar saco</button>
+        <button type="button" id="undoAnnotation">Desfazer ponto/saco</button>
       </div>
       <label>Imagens da classe
         <input id="trainingImages" type="file" accept="image/jpeg,image/png" multiple>
@@ -185,6 +196,30 @@ MOBILE_PAGE = r"""<!doctype html>
       <button type="button" id="saveRoi">Salvar área monitorada</button>
     </div>
     <div class="card">
+      <h2>Validação de instâncias (Açúcar)</h2>
+      <p class="hint">Reduz fragmentos e máscaras duplicadas. Valores iniciais: calibre com fotos reais. Desative para comparar com a saída original.</p>
+      <form id="validatorForm">
+        <label class="check-label"><input id="validatorEnabled" type="checkbox" checked> Ativar validador</label>
+        <label>Área mínima da máscara (% do quadro)
+          <input id="min_area_ratio" type="number" min="0" max="100" step="any" required></label>
+        <label>Preenchimento mínimo da caixa da máscara (%)
+          <input id="min_fill_ratio" type="number" min="0" max="100" step="any" required></label>
+        <label>Proporção máxima lado maior / menor
+          <input id="max_aspect_ratio" type="number" min="1" max="100" step="any" required></label>
+        <label>IoU mínimo para duplicata (%)
+          <input id="duplicate_iou" type="number" min="1" max="100" step="any" required></label>
+        <label>Contenção mínima de fragmento (%)
+          <input id="containment_ratio" type="number" min="1" max="100" step="any" required></label>
+        <label>Área máxima do fragmento em relação à máscara maior (%)
+          <input id="max_fragment_ratio" type="number" min="0" max="100" step="any" required></label>
+        <div class="controls">
+          <button type="submit">Salvar validador</button>
+          <button type="button" id="reloadValidator">Recarregar valores</button>
+        </div>
+        <p id="validatorMessage" role="status"></p>
+      </form>
+    </div>
+    <div class="card">
       <h2>Status</h2>
       <div id="adminStatus">Carregando...</div>
     </div>
@@ -205,13 +240,14 @@ const confidenceValue = document.getElementById('confidenceValue');
 let stream = null;
 let timer = null;
 let sending = false;
+let cameraSession = '';
 let confidenceTimer = null;
 
 document.querySelectorAll('[data-tab]').forEach(button => button.addEventListener('click', () => {
   document.querySelectorAll('[data-tab]').forEach(item => item.classList.toggle('active', item === button));
   document.getElementById('countPanel').classList.toggle('hidden', button.dataset.tab !== 'countPanel');
   document.getElementById('adminPanel').classList.toggle('hidden', button.dataset.tab !== 'adminPanel');
-  if (button.dataset.tab === 'adminPanel') refreshAdminStatus();
+  if (button.dataset.tab === 'adminPanel') { refreshAdminStatus(); loadValidator(); }
 }));
 
 function stopCamera() {
@@ -225,6 +261,7 @@ async function startCamera() {
   stopCamera();
   statusBox.textContent = 'Abrindo câmera...';
   try {
+    cameraSession = Array.from(crypto.getRandomValues(new Uint32Array(4))).join('-');
     stream = await navigator.mediaDevices.getUserMedia({
       video: { facingMode: { ideal: facing.value }, width: { ideal: 1920 }, height: { ideal: 1080 } },
       audio: false
@@ -247,10 +284,13 @@ async function sendFrame() {
   context.drawImage(video, 0, 0, canvas.width, canvas.height);
   try {
     const blob = await new Promise(resolve => canvas.toBlob(resolve, 'image/jpeg', 0.78));
-    const response = await fetch('/api/frame', { method: 'POST', headers: { 'Content-Type': 'image/jpeg' }, body: blob });
+    const response = await fetch('/api/frame', { method: 'POST', headers: { 'Content-Type': 'image/jpeg', 'X-Camera-Session': cameraSession }, body: blob });
     const result = await response.json();
     if (!response.ok) throw new Error(result.error || 'Falha no processamento');
     count.textContent = result.count;
+    const validation = result.instance_validation;
+    document.getElementById('validationStatus').textContent =
+      `Detecções brutas: ${validation.raw_count} | descartadas: ${validation.rejected_count}`;
     pileCount.textContent = result.pile_analysis.pile_count;
     maxLayers.textContent = result.pile_analysis.max_layers;
     const limitAlert = document.getElementById('limitAlert');
@@ -362,6 +402,38 @@ async function refreshAdminStatus() {
   }
 }
 
+const validatorFields = ['min_area_ratio', 'min_fill_ratio', 'max_aspect_ratio',
+  'duplicate_iou', 'containment_ratio', 'max_fragment_ratio'];
+function populateValidator(values) {
+  document.getElementById('validatorEnabled').checked = values.enabled;
+  for (const name of validatorFields) {
+    const scale = name === 'max_aspect_ratio' ? 1 : 100;
+    document.getElementById(name).value = Number((values[name] * scale).toFixed(6));
+  }
+}
+async function loadValidator() {
+  try {
+    const data = await responseJson(await fetch('/api/admin/instance-validator'));
+    populateValidator(data.instance_validator);
+    document.getElementById('validatorMessage').textContent = '';
+  } catch (error) { document.getElementById('validatorMessage').textContent = error.message; }
+}
+document.getElementById('reloadValidator').addEventListener('click', loadValidator);
+document.getElementById('validatorForm').addEventListener('submit', async event => {
+  event.preventDefault();
+  const values = {enabled: document.getElementById('validatorEnabled').checked};
+  for (const name of validatorFields) {
+    values[name] = Number(document.getElementById(name).value) / (name === 'max_aspect_ratio' ? 1 : 100);
+  }
+  try {
+    const data = await responseJson(await fetch('/api/admin/instance-validator', {
+      method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(values)
+    }));
+    populateValidator(data.instance_validator);
+    document.getElementById('validatorMessage').textContent = data.message;
+  } catch (error) { document.getElementById('validatorMessage').textContent = error.message; }
+});
+
 document.getElementById('saveRules').addEventListener('click', async () => {
   try {
     await responseJson(await fetch('/api/admin/rules', {
@@ -391,27 +463,100 @@ document.getElementById('saveRoi').addEventListener('click', async () => {
   } catch (error) { alert(error.message); }
 });
 
+const annotationCanvas = document.getElementById('annotationCanvas');
+const annotationContext = annotationCanvas.getContext('2d');
+const annotationStatus = document.getElementById('annotationStatus');
+let annotationImage = null;
+let annotationPolygons = [];
+let annotationCurrent = [];
+let annotationSource = null;
+
+function renderAnnotations() {
+  annotationContext.clearRect(0, 0, annotationCanvas.width, annotationCanvas.height);
+  if (annotationImage) annotationContext.drawImage(annotationImage, 0, 0, annotationCanvas.width, annotationCanvas.height);
+  for (const [idx, poly] of [...annotationPolygons, annotationCurrent].entries()) {
+    if (!poly.length) continue;
+    annotationContext.beginPath();
+    annotationContext.moveTo(poly[0][0] * annotationCanvas.width, poly[0][1] * annotationCanvas.height);
+    for (const point of poly.slice(1)) annotationContext.lineTo(point[0] * annotationCanvas.width, point[1] * annotationCanvas.height);
+    if (idx < annotationPolygons.length) annotationContext.closePath();
+    annotationContext.strokeStyle = '#facc15';
+    annotationContext.fillStyle = 'rgba(250,204,21,0.14)';
+    annotationContext.lineWidth = 3;
+    if (idx < annotationPolygons.length) annotationContext.fill();
+    annotationContext.stroke();
+    for (const [x, y] of poly) {
+      annotationContext.beginPath();
+      annotationContext.arc(x * annotationCanvas.width, y * annotationCanvas.height, 4, 0, Math.PI * 2);
+      annotationContext.fillStyle = '#22c55e'; annotationContext.fill();
+    }
+  }
+  annotationStatus.textContent = annotationPolygons.length + ' sacos finalizados; ' + annotationCurrent.length + ' pontos no atual.';
+}
+async function loadAnnotation(blob) {
+  if (!blob) throw new Error('Imagem não disponível.');
+  const bitmap = await createImageBitmap(blob);
+  if (annotationImage && annotationImage.close) annotationImage.close();
+  annotationImage = bitmap;
+  annotationCanvas.width = bitmap.width; annotationCanvas.height = bitmap.height;
+  annotationSource = blob;
+  annotationPolygons = []; annotationCurrent = [];
+  renderAnnotations();
+}
+annotationCanvas.addEventListener('pointerdown', event => {
+  if (!annotationImage) return;
+  const rect = annotationCanvas.getBoundingClientRect();
+  const x = Math.max(0, Math.min(1, (event.clientX - rect.left) / rect.width));
+  const y = Math.max(0, Math.min(1, (event.clientY - rect.top) / rect.height));
+  annotationCurrent.push([x, y]); renderAnnotations();
+});
+document.getElementById('finishPolygon').addEventListener('click', () => {
+  if (annotationCurrent.length < 3) return alert('Marque pelo menos três pontos.');
+  annotationPolygons.push(annotationCurrent);
+  annotationCurrent = []; renderAnnotations();
+});
+document.getElementById('undoAnnotation').addEventListener('click', () => {
+  if (annotationCurrent.length) annotationCurrent.pop();
+  else annotationPolygons.pop();
+  renderAnnotations();
+});
+async function saveAnnotatedSample() {
+  if (annotationCurrent.length) throw new Error('Finalize o polígono em edição.');
+  if (!annotationPolygons.length || !annotationSource) throw new Error('Marque e finalize ao menos um saco.');
+  const name = document.getElementById('trainClass').value;
+  const url = '/api/admin/sample?class_name=' + encodeURIComponent(name);
+  await responseJson(await fetch(url, {
+    method: 'POST',
+    headers: { 'Content-Type': annotationSource.type || 'image/jpeg', 'X-Polygons': JSON.stringify(annotationPolygons) },
+    body: annotationSource
+  }));
+  await refreshAdminStatus();
+}
 document.getElementById('captureSample').addEventListener('click', async () => {
   try {
-    const className = document.getElementById('trainClass').value;
-    const blob = await currentFrameBlob();
-    await responseJson(await fetch('/api/admin/sample?class_name=' + encodeURIComponent(className), {
-      method: 'POST', headers: { 'Content-Type': 'image/jpeg' }, body: blob
-    }));
-    await refreshAdminStatus();
+    if (!annotationImage) {
+      await loadAnnotation(await currentFrameBlob());
+    } else {
+      await saveAnnotatedSample();
+      if (stream) await loadAnnotation(await currentFrameBlob());
+    }
   } catch (error) { alert(error.message); }
 });
-
+document.getElementById('captureSample').textContent = 'Capturar imagem / Salvar anotada';
+document.getElementById('trainingImages').addEventListener('change', async () => {
+  try {
+    const file = document.getElementById('trainingImages').files[0];
+    if (file) await loadAnnotation(file);
+  } catch (error) { alert(error.message); }
+});
 document.getElementById('uploadImages').addEventListener('click', async () => {
   try {
-    const files = document.getElementById('trainingImages').files;
-    const form = new FormData();
-    form.append('class_name', document.getElementById('trainClass').value);
-    for (const file of files) form.append('images', file);
-    await responseJson(await fetch('/api/admin/images', { method: 'POST', body: form }));
-    await refreshAdminStatus();
+    await saveAnnotatedSample();
+    annotationSource = null; annotationImage = null;
+    annotationPolygons = []; annotationCurrent = []; renderAnnotations();
   } catch (error) { alert(error.message); }
 });
+document.getElementById('uploadImages').textContent = 'Salvar imagem anotada';
 
 document.getElementById('startTraining').addEventListener('click', async () => {
   try {
@@ -475,13 +620,16 @@ def create_mobile_app(detector: Any, project_root: str | Path | None = None):
     app.config["MAX_CONTENT_LENGTH"] = 128 * 1024 * 1024
     manager = detector if isinstance(detector, DetectorManager) else DetectorManager(detector)
     from monitoring_config import MonitoringConfig
+    from instance_validator import validate_instances
     from pile_analyzer import PileAnalyzer
+    from alert_stabilizer import AlertStabilizer
     from training_admin import TrainingAdmin
 
     root = Path(project_root or Path(__file__).resolve().parent)
     admin = TrainingAdmin(root, manager)
     monitoring = MonitoringConfig(root / "config" / "monitoring.json")
     pile_analyzer = PileAnalyzer()
+    stabilizer = AlertStabilizer()
 
     @app.get("/")
     def index():
@@ -496,11 +644,21 @@ def create_mobile_app(detector: Any, project_root: str | Path | None = None):
         if frame is None:
             return jsonify(error="Imagem JPEG inválida."), 400
 
-        detections = monitoring.filter_detections(manager.detect(frame), frame.shape)
+        validator_config = monitoring.validator_config()
+        validation = validate_instances(
+            monitoring.filter_detections(manager.detect(frame), frame.shape),
+            frame.shape,
+            validator_config,
+            min_confidence=manager.confidence,
+        )
+        detections = validation.detections
         pile_analysis = pile_analyzer.analyze(detections)
-        evaluation = monitoring.evaluate(detections, pile_analysis)
+        evaluation = stabilizer.update(monitoring.evaluate(detections, pile_analysis),
+            source=(request.remote_addr, request.headers.get('X-Camera-Session', '')[:128]),
+            context=(monitoring.rules_snapshot(), monitoring.roi_snapshot(), manager.description, manager.confidence, validator_config))
         return jsonify(
             count=len(detections),
+            instance_validation=validation.diagnostics(),
             detections=[
                 {
                     "class_name": item.class_name,
@@ -521,6 +679,7 @@ def create_mobile_app(detector: Any, project_root: str | Path | None = None):
         return jsonify(
             **admin.summary(),
             active_model=manager.description,
+            instance_validator=monitoring.validator_config().snapshot(),
             thresholds=monitoring.snapshot(),
             **monitoring.rules_snapshot(),
             roi=monitoring.roi_snapshot(),
@@ -568,6 +727,21 @@ def create_mobile_app(detector: Any, project_root: str | Path | None = None):
         except (ValueError, TypeError) as exc:
             return jsonify(error=str(exc)), 400
 
+    @app.get("/api/admin/instance-validator")
+    def get_instance_validator():
+        return jsonify(instance_validator=monitoring.validator_config().snapshot())
+
+    @app.post("/api/admin/instance-validator")
+    def set_instance_validator():
+        try:
+            values = request.get_json(silent=True)
+            return jsonify(message="Validador salvo.",
+                           instance_validator=monitoring.set_validator(values))
+        except (ValueError, TypeError) as exc:
+            return jsonify(error=str(exc)), 400
+        except OSError:
+            return jsonify(error="Não foi possível salvar a configuração."), 500
+
     @app.post("/api/admin/roi")
     def admin_roi():
         try:
@@ -584,7 +758,11 @@ def create_mobile_app(detector: Any, project_root: str | Path | None = None):
     def admin_sample():
         try:
             class_name = request.args.get("class_name", "")
-            path = admin.save_sample(request.data, class_name)
+            polygons = request.headers.get("X-Polygons", "")
+            if len(polygons) > 120000:
+                raise ValueError("Anotações muito extensas.")
+            import json
+            path = admin.save_sample(request.data, class_name, json.loads(polygons) if polygons else None)
             summary = admin.summary()
             summary["message"] = f"Amostra salva: {path.name}"
             return jsonify(**summary)
@@ -598,9 +776,7 @@ def create_mobile_app(detector: Any, project_root: str | Path | None = None):
             files = request.files.getlist("images")
             if not files:
                 raise ValueError("Selecione ao menos uma imagem.")
-            saved = [
-                str(admin.save_sample(item.read(), class_name).name) for item in files
-            ]
+            raise ValueError("Use o editor para desenhar os polígonos de cada saco antes de salvar.")
             return jsonify(message=f"{len(saved)} imagens adicionadas.", files=saved)
         except (ValueError, RuntimeError) as exc:
             return jsonify(error=str(exc)), 400

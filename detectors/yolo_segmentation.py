@@ -16,6 +16,7 @@ class YOLOSegmentationTracker:
         model_path: str | Path = "yolov8n-seg.pt",
         classes: Sequence[int] | None = None,
         confidence: float = 0.35,
+        candidate_confidence: float = 0.05,
         model=None,
     ) -> None:
         if model is None:
@@ -35,10 +36,19 @@ class YOLOSegmentationTracker:
         self.model = model
         self.classes = list(classes) if classes is not None else None
         self.confidence = confidence
+        if not 0.0 < candidate_confidence <= 1.0:
+            raise ValueError("candidate_confidence deve estar no intervalo (0, 1].")
+        # Este limiar conserva máscaras auxiliares para o pós-processamento.
+        # O limiar escolhido na tela continua em ``self.confidence`` e é
+        # aplicado pelo validador depois da supressão de fragmentos.
+        self.candidate_confidence = candidate_confidence
 
     def detect(self, frame: np.ndarray) -> list[Detection]:
         results = self.model.predict(
-            frame, classes=self.classes, conf=self.confidence, verbose=False
+            frame,
+            classes=self.classes,
+            conf=min(self.confidence, self.candidate_confidence),
+            verbose=False,
         )
         if not results:
             return []

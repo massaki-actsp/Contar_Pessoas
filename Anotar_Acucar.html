@@ -1,0 +1,128 @@
+<!doctype html><html lang="pt-BR"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Acucar | Anotação de instâncias</title>
+<style>
+body{margin:3vw auto;width:94%;background:#101820;color:#eef5fa;font:16px/1.5 system-ui}main{display:grid;grid-template-columns:1fr 310px;gap:20px}
+section,aside{background:#1c2935;padding:18px;border-radius:12px;min-width:0}
+h1{font-size:24px}small,b{color:#65e4c4}button,label{display:inline-block;background:#334759;border:none;padding:10px 14px;border-radius:7px;color:white;cursor:pointer;font:inherit;margin:3px}
+button:hover,label:hover{background:#45617a}.primary{background:#57dfb8;color:#10232c;font-weight:bold}
+canvas{width:100%;cursor:crosshair;background:#111a22}p{color:#bdcedc}output{display:block;color:#ffd18a;margin:12px 0;white-space:pre-line}
+@media(max-width:800px){main{display:block}}
+</style>
+<small>CONTAR_PESSOAS &nbsp; / &nbsp; DATASET YOLO SEGMENT</small>
+<h1>Anotação de sacos de açúcar</h1>
+<main><section>
+<label>Abrir imagem<input hidden id="photo" type=file accept="image/jpeg,image/png,image/webp"></label>
+<label>Importar TXT<input hidden id="txt" type=file accept=".txt"></label>
+<p id="nameplate">Abra uma imagem para começar. Os arquivos ficam neste navegador durante a sessão.</p>
+<canvas id="board" width="960" height="540"></canvas>
+<p id="size"></p>
+</section><aside>
+<b id="count"></b>
+<p>Clique ao redor da parte visível de um saco. Feche o contorno e repita para cada saco, inclusive os sobrepostos.</p>
+<button class="primary" id="closePoly">Fechar contorno</button>
+<button id="back">Desfazer ponto</button><button id="cancel">Cancelar traço</button>
+<div id="list"></div>
+<output id="notice" role="status"></output>
+<button id="save" class="primary">Baixar TXT YOLO</button>
+<button id="negative">Salvar imagem negativa</button>
+<p>Classe 0 · Acucar<br>Use negativo somente se nenhum saco estiver visível. Revise o TXT antes de substituir rótulos antigos.</p>
+</aside></main>
+<script>
+'use strict';
+const $=id=>document.getElementById(id), c=$('board'),ctx=c.getContext('2d');
+let polys=[],draft=[],file='',img=null,dirty=false;
+const say=s=>$('notice').textContent=s;
+const cross=([x,y],[u,v],[a,b])=>(u-x)*(b-y)-(v-y)*(a-x);
+function hit(a,b,c,d){
+ return [0,1].every(i=>Math.max(a[i],b[i])>=Math.min(c[i],d[i])&&Math.max(c[i],d[i])>=Math.min(a[i],b[i])) &&
+ cross(a,b,c)*cross(a,b,d)<=0 && cross(c,d,a)*cross(c,d,b)<=0;
+}
+function check(p){
+ const n=p.length;
+ if(n<3) return 'Marque pelo menos três pontos.';
+ if(p.flat().some(x=>!Number.isFinite(x)||x<0||x>1))return 'Coordenada fora de 0 a 1.';
+ if(new Set(p.map(String)).size<n)return 'Ponto repetido. O fechamento é automático.';
+ let area=0;
+ for(let i=0;i<n;i++){
+ const a=p[i],b=p[(i+1)%n];area+=cross([0,0],a,b);
+ for(let j=i+2;j<n;j++){
+ if(i===0&&j===n-1)continue;
+ if(hit(a,b,p[j],p[(j+1)%n]))return 'O contorno cruza a si mesmo.';
+ }}
+ if(Math.abs(area)<1e-12)return 'Contorno sem área útil.';
+}
+function key(p){return p.map(String).sort().join('|')}
+function draw(){
+ if(img)ctx.drawImage(img,0,0);
+ const r=Math.max(2,c.width/400);
+ $('list').replaceChildren();
+ let rect=0;
+ [...polys,draft].forEach((p,i)=>{
+ if(!p.length)return;
+ const open=i===polys.length,color=open?'#ffce65':'#57efce';
+ ctx.beginPath();ctx.strokeStyle=color;ctx.lineWidth=r*.7;
+ for(const [x,y] of p)ctx.lineTo(x*c.width,y*c.height);
+ if(!open){ctx.closePath();ctx.fillStyle=color+'35';ctx.fill();
+ if(p.length===4&&[0,1].every(k=>new Set(p.map(v=>v[k])).size===2))rect++;
+ const btn=document.createElement('button');btn.textContent='Remover '+(i+1);
+ btn.onclick=()=>{polys.splice(i,1);dirty=true;draw()};$('list').append(btn);
+ ctx.font='bold '+r*6+'px sans-serif';ctx.fillStyle='white';ctx.fillText(i+1,p[0][0]*c.width,p[0][1]*c.height+r*6);
+ }
+ ctx.stroke();
+ if(open)for(const [x,y] of p){ctx.beginPath();ctx.arc(x*c.width,y*c.height,r,0,7);ctx.fillStyle=color;ctx.fill()}
+ });
+ $('count').textContent=polys.length+' sacos anotados · '+draft.length+' pontos em edição';
+ say(rect?rect+' contorno(s) retangular(es). Confira se seguem as bordas reais.':'');
+}
+const replaceOK=()=>!dirty||confirm('Descartar alterações sem baixar?');
+$('photo').onchange=async e=>{
+ const f=e.target.files[0];e.target.value='';if(!f)return;
+ const next=new Image();next.src=URL.createObjectURL(f);
+ try{await next.decode()}catch{return say('Imagem inválida.')}finally{URL.revokeObjectURL(next.src)}
+ if(!replaceOK())return;
+ img=next;file=f.name.replace(/\.[^.]+$/,'')+'.txt';c.width=img.naturalWidth;c.height=img.naturalHeight;
+ $('nameplate').textContent=f.name+' · '+c.width+' × '+c.height;
+ polys=[];draft=[];dirty=false;draw();
+};
+c.onclick=e=>{
+ if(!img)return say('Abra uma imagem.');
+ const b=c.getBoundingClientRect();
+ draft.push([(e.clientX-b.left)/b.width,(e.clientY-b.top)/b.height].map(x=>+x.toFixed(8)));dirty=true;draw();
+};
+$('back').onclick=()=>{draft.pop();draw()};
+$('cancel').onclick=()=>{draft=[];draw()};
+$('closePoly').onclick=()=>{
+ const err=check(draft);if(err)return say(err);
+ if(polys.some(p=>key(p)===key(draft)))return say('Contorno duplicado.');
+ polys.push(draft);draft=[];draw();
+};
+$('txt').onchange=async e=>{
+ const f=e.target.files[0];e.target.value='';if(!f)return;
+ if(!img||f.name!==file)return say('Abra a imagem e selecione o TXT de mesmo nome.');
+ const data=await f.text(), result=[],seen=new Set();
+ for(const [i,line] of data.split(/\r?\n/).entries()){
+ if(!line.trim())continue;
+ const [cls,...v]=line.trim().split(/\s+/);
+ const fail=s=>say('Linha '+(i+1)+' · '+s);
+ if(cls!=='0'||v.length<6||v.length%2||v.some(x=>!/^\d*\.?\d+(e[+-]?\d+)?$/i.test(x)))return fail('Esperado polígono da classe 0. Caixas não são aceitas.');
+ const p=Array.from({length:v.length/2},(_,j)=>[+v[2*j],+v[2*j+1]]);
+ const err=check(p);if(err)return fail(err);
+ if(seen.has(key(p)))return fail('Contorno duplicado.');
+ seen.add(key(p));result.push(p);
+ }
+ if(!replaceOK())return;
+ polys=result;draft=[];dirty=false;draw();
+};
+function save(negative){
+ if(!img||draft.length)return say('Abra uma imagem e finalize qualquer traço.');
+ if(negative&&polys.length)return say('Há sacos anotados.');
+ if(!negative&&!polys.length)return say('Anote pelo menos um saco.');
+ if(negative&&!confirm('Confirma que a imagem não contém sacos visíveis?'))return;
+ const a=document.createElement('a');a.download=file;
+ a.href=URL.createObjectURL(new Blob(polys.map(p=>'0 '+p.flat().join(' ')+'\n'),{type:'text/plain'}));
+ a.click();setTimeout(()=>URL.revokeObjectURL(a.href),30000);dirty=false;say('Download solicitado. Confira '+file+' na pasta de downloads.');
+}
+$('save').onclick=()=>save(false);$('negative').onclick=()=>save(true);
+window.onbeforeunload=e=>{if(dirty){e.preventDefault();e.returnValue=true}};
+draw();
+</script></html>

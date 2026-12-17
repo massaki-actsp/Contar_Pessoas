@@ -1,0 +1,11 @@
+4. Critérios de aceitação
+TESTE								RESULTADO ESPERADO
+Irregularidade durante 1 quadro		Sem alerta
+Irregularidade durante 4 quadros	Sem alerta
+Irregularidade durante 5 quadros	Alerta confirmado
+Oclusão temporária de um saco		Alerta mantido
+Normalização durante 9 quadros		Alerta mantido
+Normalização durante 10 quadros		Alerta desativado
+Sacos lado a lado					Uma camada
+Sacos sobrepostos verticalmente		Múltiplas camadas
+Troca de câmera						Reinício da confirmação

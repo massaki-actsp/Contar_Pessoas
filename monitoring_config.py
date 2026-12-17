@@ -8,6 +8,8 @@ from collections import Counter
 from pathlib import Path
 from typing import Any, Iterable
 
+from instance_validator import InstanceValidatorConfig
+
 
 class MonitoringConfig:
     def __init__(self, path: str | Path = "config/monitoring.json") -> None:
@@ -16,6 +18,7 @@ class MonitoringConfig:
         self._quantity_alert_at: dict[str, int] = {}
         self._max_layers_allowed: dict[str, int] = {}
         self._roi = {"x": 0.0, "y": 0.0, "width": 1.0, "height": 1.0}
+        self._validator = InstanceValidatorConfig()
         self._load()
 
     def _load(self) -> None:
@@ -34,6 +37,7 @@ class MonitoringConfig:
             for name, limit in layers.items()
             if str(name).strip() and int(limit) >= 0
         }
+        self._validator = InstanceValidatorConfig.from_dict(data.get("instance_validator", {}))
         roi = data.get("roi", {})
         self._roi = self._validated_roi(
             roi.get("x", 0.0), roi.get("y", 0.0),
@@ -59,12 +63,29 @@ class MonitoringConfig:
                     "quantity_alert_at": self._quantity_alert_at,
                     "max_layers_allowed": self._max_layers_allowed,
                     "roi": self._roi,
+                    "instance_validator": self._validator.snapshot(),
                 },
                 ensure_ascii=False,
                 indent=2,
             ) + "\n",
             encoding="utf-8",
         )
+
+    def validator_config(self) -> InstanceValidatorConfig:
+        with self._lock:
+            return self._validator
+
+    def set_validator(self, values: dict) -> dict:
+        config = InstanceValidatorConfig.from_dict(values)
+        with self._lock:
+            previous = self._validator
+            self._validator = config
+            try:
+                self._save()
+            except OSError:
+                self._validator = previous
+                raise
+            return config.snapshot()
 
     def set_threshold(self, class_name: str, limit: int) -> None:
         self.set_quantity_alert_at(class_name, limit)

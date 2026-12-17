@@ -2,6 +2,7 @@
 
 import unittest
 import tempfile
+import json
 
 import cv2
 import numpy as np
@@ -63,11 +64,21 @@ class MobileServerTests(unittest.TestCase):
                 "/api/admin/sample?class_name=capacete",
                 data=jpeg.tobytes(),
                 content_type="image/jpeg",
+                headers={"X-Polygons": json.dumps([[[0.1, 0.1], [0.9, 0.1], [0.9, 0.9], [0.1, 0.9]]])},
             )
 
         self.assertEqual(response.status_code, 200)
         self.assertTrue(response.is_json)
         self.assertIn("Amostra salva", response.get_json()["message"])
+
+    def test_sample_rejects_missing_annotations(self) -> None:
+        ok, jpeg = cv2.imencode(".jpg", np.zeros((120, 160, 3), dtype=np.uint8))
+        self.assertTrue(ok)
+        with tempfile.TemporaryDirectory() as temp:
+            client = create_mobile_app(_Detector(), project_root=temp).test_client()
+            response = client.post("/api/admin/sample?class_name=Acucar",
+                                   data=jpeg.tobytes(), content_type="image/jpeg")
+        self.assertEqual(response.status_code, 400)
 
     def test_configurable_limit_triggers_at_equal_quantity(self) -> None:
         ok, jpeg = cv2.imencode(".jpg", np.zeros((120, 160, 3), dtype=np.uint8))
@@ -77,9 +88,10 @@ class MobileServerTests(unittest.TestCase):
             saved = client.post(
                 "/api/admin/threshold", json={"class_name": "person", "limit": 2}
             )
-            response = client.post(
-                "/api/frame", data=jpeg.tobytes(), content_type="image/jpeg"
-            )
+            for _ in range(5):
+                response = client.post(
+                    "/api/frame", data=jpeg.tobytes(), content_type="image/jpeg"
+                )
 
         self.assertEqual(saved.status_code, 200)
         payload = response.get_json()
